@@ -1,0 +1,55 @@
+# Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
+# the program reads everything from your own ISO when you play.
+name: Build Wind Waker
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - name: Keep Unix line endings so patches apply
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@v4
+        with:
+          repository: MaskeZenY/WindowWaker
+          ref: 105e244bce18547532cbe9728dfd440b517416d4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Fetch audio code and make placeholder asset headers
+        shell: bash
+        run: |
+          pip install pyyaml
+          command -v python3 || cp "$(command -v python)" "$(dirname "$(command -v python)")/python3.exe"
+          bash native/tools/fetch_recompcore.sh
+          bash native/tools/gen_assets.sh --stubs --out "$PWD/build/stubs/GZLE01"
+
+      - name: Configure
+        shell: cmd
+        run: cmake -S native -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCOS_RUNTIME_ASSETS=ON -DCOS_ASSETS_DIR=%CD:\=/%/build/stubs/GZLE01
+
+      - name: Build
+        shell: cmd
+        run: cmake --build build/win --target switchwaker -- -k 0
+
+      - name: Collect the program
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/win/switchwaker.exe dist/
+          Get-ChildItem build/win -Recurse -Filter *.dll | Copy-Item -Destination dist/ -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WindWaker-Windows
+          path: dist/
