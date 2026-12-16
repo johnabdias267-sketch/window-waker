@@ -47,8 +47,27 @@ jobs:
         run: cmake -S native -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCOS_RUNTIME_ASSETS=ON -DCOS_ASSETS_DIR=%CD:\=/%/build/stubs/GZLE01
 
       - name: Build
-        shell: cmd
-        run: cmake --build build/win --target switchwaker -- -k 0
+        shell: bash
+        run: |
+          # CMake's own final link makes a command too long for Windows, so it is
+          # allowed to fail here and the next step links with short response files.
+          cmake --build build/win --target switchwaker -- -k 0 -d keeprsp || true
+
+      - name: Link the program
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys
+          if os.path.exists("build/win/switchwaker.exe"):
+              sys.exit(0)
+          lines = subprocess.check_output(
+              ["ninja", "-C", "build/win", "-t", "commands", "switchwaker"], text=True).splitlines()
+          line = [l for l in lines if "vs_link_exe" in l and "/out:switchwaker.exe" in l][-1]
+          command = line.split(" -- ", 1)[1].split(" && ")[0].rstrip('"')
+          print(command, flush=True)
+          sys.exit(subprocess.call(command, cwd="build/win"))
+          PY
+          test -f build/win/switchwaker.exe
 
       - name: Collect the program
         shell: pwsh
