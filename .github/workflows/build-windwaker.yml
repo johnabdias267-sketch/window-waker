@@ -34,6 +34,14 @@ jobs:
           bash native/tools/fetch_recompcore.sh
           bash native/tools/gen_assets.sh --stubs --out "$PWD/build/stubs/GZLE01"
 
+      - name: Fix two audio functions that do not compile on Windows
+        shell: bash
+        run: |
+          f=ref/recompcore/Source/Core/Common/StringUtil.h
+          sed -i '/^inline std::string TStrToUTF8(std::string_view str)/,/^}/ s/return str;/return std::string(str);/' "$f"
+          sed -i '/^inline std::string UTF8ToTStr(std::string_view str)/,/^}/ s/return str;/return std::string(str);/' "$f"
+          test "$(grep -c 'return std::string(str);' "$f")" -ge 2
+
       - name: Configure
         shell: cmd
         run: cmake -S native -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCOS_RUNTIME_ASSETS=ON -DCOS_ASSETS_DIR=%CD:\=/%/build/stubs/GZLE01
