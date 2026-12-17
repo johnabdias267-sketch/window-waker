@@ -1,6 +1,7 @@
 # Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
 # the program reads everything from your own ISO when you play.
 #
+# Build 5 = build 4 + a scene-change watcher (for the Tetra freeze) + no heap report on menu open.
 # Build 4: Share alone opens the options menu, a Controls page (button remapping) is added to it,
 # and a failed build now prints its compile errors at the end of the run.
 # If the build fails after the "Add the Controls page" step, run it again with the
@@ -552,6 +553,67 @@ jobs:
           print('[controls] Controls page added to ' + p)
           PY
 
+      - name: Add scene-change watcher and drop the heap report on menu open
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+
+          # 1. Scene-change watcher: logs why a scene change stays pending (the Tetra freeze).
+          p = 'native/src/pc/runtime/pc_event_watch.cpp'
+          s = open(p, encoding='utf-8', newline='').read()
+          inc = '#include "m_Do/m_Do_audio.h"\n'
+          anchor = 'void eventWatchFrame(unsigned int frames) {\n'
+          fn = r"""// scene-watch: a scene change (wipe + old scene delete + new scene create) that stays pending
+          // for more than 10 s is logged every 5 s.
+          namespace {
+          unsigned int sSceneWait = 0;
+          unsigned int sSceneReports = 0;
+          } // namespace
+
+          void sceneWatchFrame(unsigned int frames) {
+              if (!fopOvlpM_IsDoingReq()) {
+                  sSceneWait = 0;
+                  return;
+              }
+              ++sSceneWait;
+              if (sSceneReports < 12 && sSceneWait >= 300 && (sSceneWait - 300) % 150 == 0) {
+                  sSceneReports++;
+                  layer_class* root = fpcLy_RootLayer();
+                  layer_class* cur = fpcLy_CurrentLayer();
+                  writef(STDERR_FILENO,
+                         "[cos] scene-watch: frame %u: scene change pending for %u frames; overlap peek %d done %d; "
+                         "next stage \"%s\" room %d wipe %d enable %d; root layer creating %d deleting %d; "
+                         "current layer %s root\n",
+                         frames, sSceneWait, (int)fopOvlpM_IsPeek(), (int)fopOvlpM_IsDone(), dComIfGp_getNextStageName(),
+                         (int)dComIfGp_getNextStageRoomNo(), (int)dComIfGp_getNextStageWipe(),
+                         (int)dComIfGp_isEnableNextStage(), root != nullptr ? (int)fpcLy_IsCreatingMesg(root) : -1,
+                         root != nullptr ? (int)fpcLy_IsDeletingMesg(root) : -1, cur == root ? "is" : "is not");
+              }
+          }
+
+          """
+          if 'scene-watch' in s:
+              print('[scene-watch] already there')
+          elif s.count(inc) != 1 or s.count(anchor) != 1:
+              print('[scene-watch] SKIPPED: anchors not found in ' + p + '; the build goes on without it.')
+          else:
+              s = s.replace(inc, inc + '#include "f_op/f_op_overlap_mng.h"\n#include "f_pc/f_pc_layer.h"\n')
+              s = s.replace(anchor, fn + anchor + '    sceneWatchFrame(frames);\n')
+              open(p, 'w', encoding='utf-8', newline='').write(s)
+              print('[scene-watch] added')
+
+          # 2. The heap report that crashed the game when the menu opened on the file-select screen.
+          q = 'native/src/pc/features/pc_menu.cpp'
+          m = open(q, encoding='utf-8', newline='').read()
+          call = '        heapReport("options menu opened");\n'
+          if m.count(call) == 1:
+              open(q, 'w', encoding='utf-8', newline='').write(m.replace(call, ''))
+              print('[heap-report] removed from the menu')
+          else:
+              print('[heap-report] SKIPPED: call not found exactly once')
+          PY
+
       - name: Configure
         shell: cmd
         run: cmake -S native -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCOS_RUNTIME_ASSETS=ON -DCOS_ASSETS_DIR=%CD:\=/%/build/stubs/GZLE01
@@ -603,3 +665,11 @@ jobs:
         with:
           name: WindWaker-Windows
           path: dist/
+
+      - name: Keep the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
