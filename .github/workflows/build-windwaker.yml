@@ -1,6 +1,7 @@
 # Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
 # the program reads everything from your own ISO when you play.
 #
+# Build 7 = build 6 + the fix for the Tetra freeze (Tag_Attention returned bool where the game reads an int).
 # Build 6 = build 5 + the watcher also lists what the old scene is still waiting to delete.
 # Build 5 = build 4 + a scene-change watcher (for the Tetra freeze) + no heap report on menu open.
 # Build 4: Share alone opens the options menu, a Controls page (button remapping) is added to it,
@@ -646,6 +647,42 @@ jobs:
               print('[heap-report] removed from the menu')
           else:
               print('[heap-report] SKIPPED: call not found exactly once')
+          PY
+
+      - name: Fix Tag_Attention (its delete never finishes, which hangs the Tetra scene change)
+        shell: bash
+        run: |
+          python - <<'PY'
+          p = 'game/src/d/actor/d_a_tag_attention.cpp'
+          s = open(p, encoding='utf-8', newline='').read()
+          old_del = 'bool Mthd_Delete(void* i_this) {\n    return TRUE;\n}'
+          new_del = 'int Mthd_Delete(void* i_this) {\n    return 1;\n}'
+          old_exe = 'bool Mthd_Execute(void* i_this) {\n    return static_cast<Act_c*>(i_this)->_execute();\n}'
+          new_exe = 'int Mthd_Execute(void* i_this) {\n    return static_cast<Act_c*>(i_this)->_execute() ? 1 : 0;\n}'
+          if s.count(old_del) != 1 or s.count(old_exe) != 1:
+              print('[tag-attention] SKIPPED: code not found exactly once in ' + p + '; the build goes on without the fix.')
+          else:
+              open(p, 'w', encoding='utf-8', newline='').write(s.replace(old_del, new_del).replace(old_exe, new_exe))
+              print('[tag-attention] fixed')
+
+          # The door shutter has the same bool-where-int-is-read mistake.
+          p = 'game/src/d/actor/d_a_shutter.cpp'
+          s = open(p, encoding='utf-8', newline='').read()
+          pairs = [
+              ('static bool daShutter_Delete(void* i_this) {\n    return ((daShutter_c*)i_this)->_delete();\n}',
+               'static int daShutter_Delete(void* i_this) {\n    return ((daShutter_c*)i_this)->_delete() ? 1 : 0;\n}'),
+              ('static bool daShutter_Draw(void* i_this) {\n    return ((daShutter_c*)i_this)->_draw();\n}',
+               'static int daShutter_Draw(void* i_this) {\n    return ((daShutter_c*)i_this)->_draw() ? 1 : 0;\n}'),
+              ('static bool daShutter_Execute(void* i_this) {\n    return ((daShutter_c*)i_this)->_execute();\n}',
+               'static int daShutter_Execute(void* i_this) {\n    return ((daShutter_c*)i_this)->_execute() ? 1 : 0;\n}'),
+          ]
+          if all(s.count(a) == 1 for a, b in pairs):
+              for a, b in pairs:
+                  s = s.replace(a, b)
+              open(p, 'w', encoding='utf-8', newline='').write(s)
+              print('[shutter] fixed')
+          else:
+              print('[shutter] SKIPPED: code not found exactly once in ' + p)
           PY
 
       - name: Configure
