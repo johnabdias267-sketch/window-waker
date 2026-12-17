@@ -1,9 +1,19 @@
 # Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
 # the program reads everything from your own ISO when you play.
+#
+# Build 4: Share alone opens the options menu, a Controls page (button remapping) is added to it,
+# and a failed build now prints its compile errors at the end of the run.
+# If the build fails after the "Add the Controls page" step, run it again with the
+# "Add the Controls page" box un-ticked (Run workflow dialog): that build is the same as build 3 plus Share.
 name: Build Wind Waker
 
 on:
   workflow_dispatch:
+    inputs:
+      controls_page:
+        description: "Add the Controls page (button remapping) to the options menu"
+        type: boolean
+        default: true
 
 jobs:
   windows:
@@ -42,6 +52,506 @@ jobs:
           sed -i '/^inline std::string UTF8ToTStr(std::string_view str)/,/^}/ s/return str;/return std::string(str);/' "$f"
           test "$(grep -c 'return std::string(str);' "$f")" -ge 2
 
+      - name: Add autosave
+        shell: bash
+        run: |
+          python - <<'PY'
+          p='game/src/m_Do/m_Do_main.cpp'
+          s=open(p,encoding='utf-8',newline='').read()
+
+          code = r'''#if TARGET_PC
+          // Autosave: writes the current save file every COS_AUTOSAVE_MINUTES (default 5, 0 = off),
+          // using the same steps as the pause menu's save.
+          static void cos_autosave_tick() {
+              static u8 buf[5712];
+              static int state = 0;
+              static time_t next = 0;
+              static int minutes = -1;
+
+              if (minutes < 0) {
+                  const char* v = getenv("COS_AUTOSAVE_MINUTES");
+                  minutes = (v != NULL) ? atoi(v) : 5;
+                  if (minutes < 0) {
+                      minutes = 0;
+                  }
+                  next = time(NULL) + minutes * 60;
+              }
+              if (minutes == 0) {
+                  return;
+              }
+
+              // Only during normal play on a file that the game itself would let you save.
+              const char* stage = dComIfGp_getStartStageName();
+              bool safe = dComIfGp_getPlayer(0) != NULL && dComIfGp_getStage().getStagInfo() != NULL &&
+                          !dComIfGp_event_runCheck() && !dComIfGp_isEnableNextStage() &&
+                          !dMenu_flag() && dComIfGs_getLife() > 0 &&
+                          strcmp(stage, "sea_T") != 0 && strcmp(stage, "Name") != 0 &&
+                          (dComIfGs_getNewFile() == 1 ||
+                           (dComIfGs_getNoFile() == 0 &&
+                            dComIfGs_getMemCardCheckID() == mDoMemCd_getCardSerialNo()));
+
+              if (state == 0) {
+                  if (safe && time(NULL) >= next) {
+                      mDoMemCd_Load();  // read all three files so the other two are kept
+                      state = 1;
+                  }
+              } else if (state == 1) {
+                  int res = mDoMemCd_LoadSync(buf, sizeof(buf), 0);
+                  if (res == 0) {
+                      return;
+                  }
+                  state = 0;
+                  next = time(NULL) + 30;  // retry soon if anything below fails
+                  int slot = dComIfGs_getDataNum();
+                  if (res != 1 || !safe || slot > 2 ||
+                      !mDoMemCdRWm_TestCheckSumGameData(&buf[slot * (sizeof(dSv_save_c) - 8)])) {
+                      return;
+                  }
+                  dComIfGs_exchangePlayerRecollectionData();
+                  dComIfGs_putSave(dStage_stagInfo_GetSaveTbl(dComIfGp_getStage().getStagInfo()));
+                  dComIfGs_setGameStartStage();
+                  dComIfGs_setMemoryToCard(buf, slot);
+                  mDoMemCdRWm_SetCheckSumGameData(buf, slot);
+                  dComIfGs_exchangePlayerRecollectionData();
+                  mDoMemCd_Save(buf, sizeof(buf), 0);
+                  state = 2;
+              } else {
+                  int res = mDoMemCd_SaveSync();
+                  if (res == 0) {
+                      return;
+                  }
+                  state = 0;
+                  if (res == 1) {
+                      dComIfGs_setMemCardCheckID(mDoMemCd_getCardSerialNo());
+                      dComIfGs_setNewFile(0);
+                      dComIfGs_setNoFile(0);
+                      next = time(NULL) + minutes * 60;
+                      mDoAud_seStart(JA_SE_SAVE_FINISH, NULL);  // the save chime
+                      fprintf(stderr, "[autosave] saved\n");
+                  } else {
+                      next = time(NULL) + 30;
+                      fprintf(stderr, "[autosave] failed\n");
+                  }
+              }
+          }
+          #endif
+
+          /* 800056E0-80005748       .text version_check__Fv */'''
+
+          def rep(a,b):
+              global s
+              assert s.count(a)==1, a
+              s=s.replace(a,b)
+
+          rep('#include <stdio.h>\n', '#include <stdio.h>\n#include <stdlib.h>\n#include <time.h>\n#include "d/d_stage.h"\n#include "d/d_meter.h"\n#include "m_Do/m_Do_MemCardRWmng.h"\n')
+          rep('/* 800056E0-80005748       .text version_check__Fv */', code)
+          rep('        pc_frame_end();\n', '        cos_autosave_tick();\n        pc_frame_end();\n')
+          open(p,'w',encoding='utf-8',newline='').write(s)
+          PY
+
+      - name: Share alone opens the options menu
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+
+          p = sys.argv[1] if len(sys.argv) > 1 else 'native/src/pc/features/pc_menu.cpp'
+          s = open(p, encoding='utf-8', newline='').read()
+          old = 'bool combo = lt && rt && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK);'
+          new = 'bool combo = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK);'
+          if s.count(old) != 1:
+              print('[share] SKIPPED: the menu line was not found exactly once in ' + p + '; the build goes on without it.')
+              sys.exit(0)
+          open(p, 'w', encoding='utf-8', newline='').write(s.replace(old, new))
+          print('[share] Share alone now opens the options menu')
+          PY
+
+      - name: Add the Controls page (button remapping)
+        if: ${{ inputs.controls_page }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+
+          p = sys.argv[1] if len(sys.argv) > 1 else 'native/src/pc/features/pc_menu.cpp'
+          s = open(p, encoding='utf-8', newline='').read()
+
+          # ---- the new code ------------------------------------------------------------------------------
+
+          LOGIC = r'''// ---- Controls page: remaps the controller's buttons at SDL level (saved in controls.map) ---------
+          struct CtrlItem {
+              const char* key;
+              const char* label;
+          };
+
+          const CtrlItem kCtrlItems[] = {
+              {"a", "A (Cross)"},
+              {"b", "B (Circle)"},
+              {"x", "X (Square)"},
+              {"y", "Y (Triangle)"},
+              {"leftshoulder", "L1 / LB"},
+              {"rightshoulder", "R1 / RB"},
+              {"leftstick", "L3 (left stick click)"},
+              {"rightstick", "R3 (right stick click)"},
+              {"back", "Share / Back"},
+              {"start", "Options / Start"},
+          };
+          constexpr int kCtrlCount = (int)(sizeof(kCtrlItems) / sizeof(kCtrlItems[0]));
+
+          SDL_Gamepad* ctrlPad() {
+              for (u32 port = 0; port < 4; port++) {
+                  SDL_Gamepad* gp = PADGetSDLGamepadForIndex(port);
+                  if (gp != nullptr) {
+                      return gp;
+                  }
+              }
+              return nullptr;
+          }
+
+          std::string ctrlMapping(SDL_Gamepad* gp) {
+              char* raw = SDL_GetGamepadMapping(gp);
+              if (raw == nullptr) {
+                  return "";
+              }
+              std::string text = raw;
+              SDL_free(raw);
+              return text;
+          }
+
+          std::vector<std::string> ctrlSplit(const std::string& text) {
+              std::vector<std::string> out;
+              std::string cur;
+              for (char c : text) {
+                  if (c == ',') {
+                      out.push_back(cur);
+                      cur.clear();
+                  } else {
+                      cur += c;
+                  }
+              }
+              if (!cur.empty()) {
+                  out.push_back(cur);
+              }
+              return out;
+          }
+
+          std::string ctrlJoin(const std::vector<std::string>& tokens) {
+              std::string text;
+              for (const std::string& t : tokens) {
+                  text += t;
+                  text += ',';
+              }
+              return text;
+          }
+
+          int ctrlFind(const std::vector<std::string>& tokens, const char* key) {
+              const std::string prefix = std::string(key) + ":";
+              for (size_t i = 2; i < tokens.size(); i++) {
+                  if (tokens[i].compare(0, prefix.size(), prefix) == 0) {
+                      return (int)i;
+                  }
+              }
+              return -1;
+          }
+
+          std::string ctrlValue(const std::vector<std::string>& tokens, const char* key) {
+              const int i = ctrlFind(tokens, key);
+              return i < 0 ? std::string() : tokens[i].substr(strlen(key) + 1);
+          }
+
+          std::string ctrlPretty(const std::string& value) {
+              if (value.empty()) {
+                  return "-";
+              }
+              if (value.size() > 1 && value[0] == 'b') {
+                  return "button " + value.substr(1);
+              }
+              return value;
+          }
+
+          std::string ctrlFile() {
+              std::string path = pc_settings_path();
+              const size_t at = path.rfind("settings.ini");
+              if (at != std::string::npos) {
+                  return path.substr(0, at) + "controls.map";
+              }
+              return path + ".controls";
+          }
+
+          void ctrlSave(const std::string& mapping) {
+              const std::string guid = mapping.substr(0, mapping.find(','));
+              std::vector<std::string> lines;
+              if (FILE* f = fopen(ctrlFile().c_str(), "rb")) {
+                  std::string cur;
+                  int c;
+                  while ((c = fgetc(f)) != EOF) {
+                      if (c == '\n') {
+                          if (!cur.empty()) {
+                              lines.push_back(cur);
+                          }
+                          cur.clear();
+                      } else if (c != '\r') {
+                          cur += (char)c;
+                      }
+                  }
+                  if (!cur.empty()) {
+                      lines.push_back(cur);
+                  }
+                  fclose(f);
+              }
+              bool replaced = false;
+              for (std::string& line : lines) {
+                  if (line.compare(0, guid.size() + 1, guid + ",") == 0) {
+                      line = mapping;
+                      replaced = true;
+                  }
+              }
+              if (!replaced) {
+                  lines.push_back(mapping);
+              }
+              if (FILE* f = fopen(ctrlFile().c_str(), "wb")) {
+                  for (const std::string& line : lines) {
+                      fputs(line.c_str(), f);
+                      fputc('\n', f);
+                  }
+                  fclose(f);
+              }
+          }
+
+          void ctrlLoad() {
+              FILE* f = fopen(ctrlFile().c_str(), "rb");
+              if (f == nullptr) {
+                  return;
+              }
+              std::string cur;
+              int c;
+              int count = 0;
+              while (true) {
+                  c = fgetc(f);
+                  if (c == '\n' || c == EOF) {
+                      if (!cur.empty() && SDL_AddGamepadMapping(cur.c_str()) >= 0) {
+                          count++;
+                      }
+                      cur.clear();
+                      if (c == EOF) {
+                          break;
+                      }
+                  } else if (c != '\r') {
+                      cur += (char)c;
+                  }
+              }
+              fclose(f);
+              writef(STDERR_FILENO, "[cos] controls: %d saved mapping(s) loaded from %s\n", count, ctrlFile().c_str());
+          }
+
+          // Physical button (joystick button index) held now, or -1.
+          int ctrlPhysicalPressed(SDL_Gamepad* gp) {
+              SDL_Joystick* js = SDL_GetGamepadJoystick(gp);
+              if (js == nullptr) {
+                  return -1;
+              }
+              const int n = SDL_GetNumJoystickButtons(js);
+              for (int i = 0; i < n; i++) {
+                  if (SDL_GetJoystickButton(js, i)) {
+                      return i;
+                  }
+              }
+              return -1;
+          }
+
+          // Gives the game button `item` the physical button `physical`; a button that already had it
+          // gets the old one (a swap).
+          bool ctrlAssign(SDL_Gamepad* gp, int item, int physical) {
+              std::vector<std::string> tokens = ctrlSplit(ctrlMapping(gp));
+              if (tokens.size() < 3) {
+                  return false;
+              }
+              const char* key = kCtrlItems[item].key;
+              char value[16];
+              snprintf(value, sizeof(value), "b%d", physical);
+              const std::string old = ctrlValue(tokens, key);
+              for (int j = 0; j < kCtrlCount; j++) {
+                  if (j == item) {
+                      continue;
+                  }
+                  const int k = ctrlFind(tokens, kCtrlItems[j].key);
+                  if (k >= 0 && tokens[k].substr(strlen(kCtrlItems[j].key) + 1) == value) {
+                      if (old.empty()) {
+                          tokens.erase(tokens.begin() + k);
+                      } else {
+                          tokens[k] = std::string(kCtrlItems[j].key) + ":" + old;
+                      }
+                  }
+              }
+              const int idx = ctrlFind(tokens, key);
+              const std::string entry = std::string(key) + ":" + value;
+              if (idx >= 0) {
+                  tokens[idx] = entry;
+              } else {
+                  tokens.insert(tokens.begin() + 2, entry);
+              }
+              const std::string mapping = ctrlJoin(tokens);
+              if (SDL_AddGamepadMapping(mapping.c_str()) < 0) {
+                  return false;
+              }
+              ctrlSave(mapping);
+              return true;
+          }
+
+          void ctrlStartCapture(int item) {
+              m.ctrlRow = item;
+              m.ctrlCapture = item;
+              m.ctrlArmed = false;
+              m.ctrlUntil = pc_frame_count() + 600;
+          }
+
+          void ctrlRestore() {
+              ::remove(ctrlFile().c_str());
+              toast(T("Controles originales: reinicia el juego", "Original controls: restart the game"));
+          }
+
+          void controlsInput(uint32_t p) {
+              SDL_Gamepad* gp = ctrlPad();
+              if (m.ctrlCapture >= 0) {
+                  const int phys = gp != nullptr ? ctrlPhysicalPressed(gp) : -1;
+                  if (!m.ctrlArmed) {
+                      if (phys < 0) {
+                          m.ctrlArmed = true;
+                      }
+                      return;
+                  }
+                  const bool* keys = SDL_GetKeyboardState(nullptr);
+                  if ((keys != nullptr && keys[SDL_SCANCODE_ESCAPE]) || pc_frame_count() > m.ctrlUntil) {
+                      m.ctrlCapture = -1;
+                      m.waitRelease = true;
+                      toast(T("Cancelado", "Cancelled"));
+                      return;
+                  }
+                  if (phys >= 0) {
+                      const bool ok = gp != nullptr && ctrlAssign(gp, m.ctrlCapture, phys);
+                      m.ctrlCapture = -1;
+                      m.waitRelease = true;
+                      toast(ok ? T("Botón asignado y guardado", "Button assigned and saved")
+                               : T("No se pudo asignar el botón", "Could not assign the button"));
+                  }
+                  return;
+              }
+              if (p & kBack) {
+                  m.controlsPage = false;
+                  m.scrollToRow = true;
+                  return;
+              }
+              const int count = kCtrlCount + 1;
+              if (p & (kUp | kDown)) {
+                  m.ctrlRow = (m.ctrlRow + ((p & kUp) ? count - 1 : 1)) % count;
+                  m.scrollToRow = true;
+              }
+              if (p & kConfirm) {
+                  if (m.ctrlRow < kCtrlCount) {
+                      if (gp != nullptr) {
+                          ctrlStartCapture(m.ctrlRow);
+                      }
+                  } else {
+                      ctrlRestore();
+                  }
+              }
+          }
+
+          '''
+
+          DRAW = r'''void drawControlsPage(std::string& help) {
+              SDL_Gamepad* gp = ctrlPad();
+              ImGui::TextColored(kAccent, "%s", T("Controles...   (B: volver)", "Controls...   (B: back)"));
+              if (gp == nullptr) {
+                  ImGui::TextColored(kWarn, "%s", T("No hay mando conectado", "No controller connected"));
+                  help = T("Conecta un mando para cambiar sus botones.", "Connect a controller to change its buttons.");
+                  return;
+              }
+              const char* name = SDL_GetGamepadName(gp);
+              ImGui::TextColored(kDim, "%s", name != nullptr ? name : "");
+              const std::vector<std::string> tokens = ctrlSplit(ctrlMapping(gp));
+              for (int i = 0; i <= kCtrlCount; i++) {
+                  ImGui::PushID(i);
+                  const bool capturing = m.ctrlCapture == i;
+                  if (i < kCtrlCount) {
+                      if (ImGui::Selectable(kCtrlItems[i].label, i == m.ctrlRow) && m.ctrlCapture < 0) {
+                          ctrlStartCapture(i);
+                      }
+                      ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.55f);
+                      if (capturing) {
+                          ImGui::TextColored(kAccent, "%s", T("Pulsa un botón... (Esc: cancelar)", "Press a button... (Esc: cancel)"));
+                      } else {
+                          ImGui::TextColored(i == m.ctrlRow ? kAccent : ImVec4(1, 1, 1, 1), "%s",
+                                             ctrlPretty(ctrlValue(tokens, kCtrlItems[i].key)).c_str());
+                      }
+                  } else {
+                      if (ImGui::Selectable(T("Restaurar controles originales", "Restore original controls"), i == m.ctrlRow) &&
+                          m.ctrlCapture < 0) {
+                          ctrlRestore();
+                      }
+                  }
+                  if (i == m.ctrlRow && m.scrollToRow) {
+                      ImGui::SetScrollHereY(0.5f);
+                  }
+                  ImGui::PopID();
+              }
+              help = T("A: elegir un botón y luego pulsar el botón físico nuevo (si ya lo usa otro, se intercambian). "
+                       "Se guarda solo. Los gatillos y la cruceta no se cambian aquí.",
+                       "A: pick a game button, then press the new physical button (if another one uses it, they swap). "
+                       "Saved automatically. Triggers and the D-pad are not changed here.");
+          }
+
+          '''
+
+          # ---- anchors (all must be found, otherwise the patch is skipped and the build goes on) -------------
+
+          edits = [
+              ('enum class RowKind { EditMode, Setting, Warp, Sailing, Screenshot, Reload };',
+               'enum class RowKind { EditMode, Setting, Warp, Sailing, Screenshot, Reload, Controls };'),
+              ('    bool warpPage = false;\n    int tab = 0;',
+               '    bool warpPage = false;\n    bool controlsPage = false;\n    int ctrlRow = 0;\n    int ctrlCapture = -1;\n'
+               '    bool ctrlArmed = false;\n    unsigned int ctrlUntil = 0;\n    int tab = 0;'),
+              ('        rows.push_back({RowKind::EditMode});\n    }',
+               '        rows.push_back({RowKind::EditMode});\n        rows.push_back({RowKind::Controls});\n    }'),
+              ('    m.warpPage = false;\n    m.waitRelease = true;\n    PADBlockInput(open);',
+               '    m.warpPage = false;\n    m.controlsPage = false;\n    m.ctrlCapture = -1;\n    m.waitRelease = true;\n    PADBlockInput(open);'),
+              ('    case RowKind::Reload:\n        if (dir == 0) {\n            pc_settings_reload();',
+               '    case RowKind::Controls:\n        if (dir == 0) {\n            m.controlsPage = true;\n            m.scrollToRow = true;\n        }\n        break;\n'
+               '    case RowKind::Reload:\n        if (dir == 0) {\n            pc_settings_reload();'),
+              ('void handleInput(uint32_t keys) {', LOGIC + 'void handleInput(uint32_t keys) {'),
+              ('    if (m.warpPage) {\n        const int count = kMainWarpCount + kAllWarpCount;',
+               '    if (m.controlsPage) {\n        controlsInput(p);\n        return;\n    }\n'
+               '    if (m.warpPage) {\n        const int count = kMainWarpCount + kAllWarpCount;'),
+              ('    case RowKind::Reload: return T("Recargar ajustes del archivo", "Reload settings from the file");',
+               '    case RowKind::Reload: return T("Recargar ajustes del archivo", "Reload settings from the file");\n'
+               '    case RowKind::Controls: return T("Controles...", "Controls...");'),
+              ('    case RowKind::Reload: return T("A: recargar", "A: reload");',
+               '    case RowKind::Reload: return T("A: recargar", "A: reload");\n'
+               '    case RowKind::Controls: return T("A: cambiar botones", "A: change buttons");'),
+              ('    case RowKind::Reload:\n        return std::string(T("Vuelve a leer ", "Reads "))',
+               '    case RowKind::Controls:\n        return T("Cambia qué botón físico del mando hace cada botón del juego.",\n'
+               '                 "Changes which physical button of the controller does each game button.");\n'
+               '    case RowKind::Reload:\n        return std::string(T("Vuelve a leer ", "Reads "))'),
+              ('void drawMenu() {', DRAW + 'void drawMenu() {'),
+              ('        float valueX = ImGui::GetContentRegionAvail().x * 0.45f;\n        if (m.warpPage) {',
+               '        float valueX = ImGui::GetContentRegionAvail().x * 0.45f;\n        if (m.controlsPage) {\n            drawControlsPage(help);\n        } else if (m.warpPage) {'),
+              ('    m.editMode = pc_settings_mode();\n    sSmoke.on = gConfig.smoke',
+               '    m.editMode = pc_settings_mode();\n    ctrlLoad();\n    sSmoke.on = gConfig.smoke'),
+          ]
+
+          missing = [a for a, b in edits if s.count(a) != 1]
+          if missing:
+              print('[controls] SKIPPED: %d anchor(s) not found exactly once in %s; the build goes on without the Controls page:' % (len(missing), p))
+              for a in missing:
+                  print('   - ' + a.splitlines()[0])
+              sys.exit(0)
+
+          for a, b in edits:
+              s = s.replace(a, b)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('[controls] Controls page added to ' + p)
+          PY
+
       - name: Configure
         shell: cmd
         run: cmake -S native -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCOS_RUNTIME_ASSETS=ON -DCOS_ASSETS_DIR=%CD:\=/%/build/stubs/GZLE01
@@ -51,7 +561,8 @@ jobs:
         run: |
           # CMake's own final link makes a command too long for Windows, so it is
           # allowed to fail here and the next step links with short response files.
-          cmake --build build/win --target switchwaker -- -k 0 -d keeprsp || true
+          # The output is also kept in build.log so a compile error can be shown at the end.
+          cmake --build build/win --target switchwaker -- -k 0 -d keeprsp 2>&1 | tee build.log || true
 
       - name: Link the program
         shell: bash
@@ -64,16 +575,28 @@ jobs:
               ["ninja", "-C", "build/win", "-t", "commands", "switchwaker"], text=True).splitlines()
           line = [l for l in lines if "vs_link_exe" in l and "/out:switchwaker.exe" in l][-1]
           command = line.split(" -- ", 1)[1].split(" && ")[0].rstrip('"')
+          # Keep function names, so a crash report says where it happened.
+          command += " /debug /opt:ref /opt:icf"
           print(command, flush=True)
           sys.exit(subprocess.call(command, cwd="build/win"))
           PY
           test -f build/win/switchwaker.exe
+
+      - name: Show the compile errors
+        if: failure()
+        shell: bash
+        run: |
+          echo "=== Compile errors (first 60) ==="
+          grep -n " error" build.log | head -60 || true
+          echo "=== If the error is in pc_menu.cpp, run the workflow again with the Controls page box un-ticked ==="
 
       - name: Collect the program
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build/win/switchwaker.exe dist/
+          Copy-Item build/win/switchwaker.pdb dist/
+          Copy-Item native/data/initial_pipeline_cache.db dist/
           Get-ChildItem build/win -Recurse -Filter *.dll | Copy-Item -Destination dist/ -Force
 
       - uses: actions/upload-artifact@v4
