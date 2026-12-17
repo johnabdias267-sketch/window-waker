@@ -1,6 +1,7 @@
 # Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
 # the program reads everything from your own ISO when you play.
 #
+# Build 8 = build 7 + a cutscene crash fix (JStudio composite call used the wrong argument order on Windows).
 # Build 7 = build 6 + the fix for the Tetra freeze (Tag_Attention returned bool where the game reads an int).
 # Build 6 = build 5 + the watcher also lists what the old scene is still waiting to delete.
 # Build 5 = build 4 + a scene-change watcher (for the Tetra freeze) + no heap report on menu open.
@@ -683,6 +684,21 @@ jobs:
               print('[shutter] fixed')
           else:
               print('[shutter] SKIPPED: code not found exactly once in ' + p)
+          PY
+
+      - name: Fix cutscene function call (crashed in the Outset departure cutscene on Windows)
+        shell: bash
+        run: |
+          python - <<'PY'
+          p = 'game/src/JSystem/JStudio/JStudio/functionvalue.cpp'
+          s = open(p, encoding='utf-8', newline='').read()
+          old = '    return pfn_(arg1, container, data_getData());\n'
+          new = '    return ((CompositeFunc)pfn_)(*container, *data_getData(), arg1);\n'
+          if s.count(old) != 1:
+              print('[jstudio] SKIPPED: call not found exactly once in ' + p + '; the build goes on without the fix.')
+          else:
+              open(p, 'w', encoding='utf-8', newline='').write(s.replace(old, new))
+              print('[jstudio] fixed')
           PY
 
       - name: Configure
