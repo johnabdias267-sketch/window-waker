@@ -1,6 +1,7 @@
 # Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
 # the program reads everything from your own ISO when you play.
 #
+# Build 6 = build 5 + the watcher also lists what the old scene is still waiting to delete.
 # Build 5 = build 4 + a scene-change watcher (for the Tetra freeze) + no heap report on menu open.
 # Build 4: Share alone opens the options menu, a Controls page (button remapping) is added to it,
 # and a failed build now prints its compile errors at the end of the run.
@@ -571,6 +572,38 @@ jobs:
           unsigned int sSceneReports = 0;
           } // namespace
 
+          namespace {
+          int dumpQueuedDelete(node_class* node, void* user) {
+              int* count = (int*)user;
+              delete_tag_class* tag = (delete_tag_class*)node;
+              base_process_class* proc = (base_process_class*)tag->base.mpTagData;
+              if (proc != nullptr && *count < 24) {
+                  writef(STDERR_FILENO, "[cos] scene-watch:   waiting to delete: profile %d name %d id %u init-state %d\n",
+                         (int)proc->mProfName, (int)proc->mProcName, (unsigned)proc->mBsPcId, (int)proc->mInitState);
+              }
+              (*count)++;
+              return 1;
+          }
+
+          int dumpActor(void* actor, void* user) {
+              int* count = (int*)user;
+              if (*count < 30) {
+                  writef(STDERR_FILENO, "[cos] scene-watch:   actor alive: profile name %d\n", (int)fopAcM_GetName(actor));
+              }
+              (*count)++;
+              return 1;
+          }
+          } // namespace
+
+          void sceneWatchDump() {
+              int queued = 0;
+              cLsIt_Method(&g_fpcDtTg_Queue, (cNdIt_MethodFunc)dumpQueuedDelete, &queued);
+              writef(STDERR_FILENO, "[cos] scene-watch: %d process(es) in the delete queue\n", queued);
+              int actors = 0;
+              fopAcIt_Executor(dumpActor, &actors);
+              writef(STDERR_FILENO, "[cos] scene-watch: %d actor(s) alive\n", actors);
+          }
+
           void sceneWatchFrame(unsigned int frames) {
               if (!fopOvlpM_IsDoingReq()) {
                   sSceneWait = 0;
@@ -589,6 +622,7 @@ jobs:
                          (int)dComIfGp_getNextStageRoomNo(), (int)dComIfGp_getNextStageWipe(),
                          (int)dComIfGp_isEnableNextStage(), root != nullptr ? (int)fpcLy_IsCreatingMesg(root) : -1,
                          root != nullptr ? (int)fpcLy_IsDeletingMesg(root) : -1, cur == root ? "is" : "is not");
+                  sceneWatchDump();
               }
           }
 
@@ -598,7 +632,7 @@ jobs:
           elif s.count(inc) != 1 or s.count(anchor) != 1:
               print('[scene-watch] SKIPPED: anchors not found in ' + p + '; the build goes on without it.')
           else:
-              s = s.replace(inc, inc + '#include "f_op/f_op_overlap_mng.h"\n#include "f_pc/f_pc_layer.h"\n')
+              s = s.replace(inc, inc + '#include "f_op/f_op_overlap_mng.h"\n#include "f_pc/f_pc_layer.h"\n#include "f_pc/f_pc_delete_tag.h"\n#include "f_pc/f_pc_base.h"\n#include "f_op/f_op_actor_iter.h"\n#include "SSystem/SComponent/c_list_iter.h"\n')
               s = s.replace(anchor, fn + anchor + '    sceneWatchFrame(frames);\n')
               open(p, 'w', encoding='utf-8', newline='').write(s)
               print('[scene-watch] added')
