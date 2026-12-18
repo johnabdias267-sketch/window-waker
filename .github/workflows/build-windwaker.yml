@@ -1,6 +1,8 @@
 # Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
 # the program reads everything from your own ISO when you play.
 #
+# Build 10 = build 9 + an optional "Print a backtrace" box (off by default): an abort, exit code 0xC0000409,
+#   then prints the function names, instead of nothing.
 # Build 9 = build 8 + the options menu uses user/menu_font.ttf (Sherwood) when it is there.
 # Build 8 = build 7 + a cutscene crash fix (JStudio composite call used the wrong argument order on Windows).
 # Build 7 = build 6 + the fix for the Tetra freeze (Tag_Attention returned bool where the game reads an int).
@@ -19,6 +21,10 @@ on:
         description: "Add the Controls page (button remapping) to the options menu"
         type: boolean
         default: true
+      abort_report:
+        description: "Print a backtrace when the game aborts (exit code 0xC0000409)"
+        type: boolean
+        default: false
 
 jobs:
   windows:
@@ -555,6 +561,84 @@ jobs:
               s = s.replace(a, b)
           open(p, 'w', encoding='utf-8', newline='').write(s)
           print('[controls] Controls page added to ' + p)
+          PY
+
+      - name: Report aborts with a backtrace
+        if: ${{ inputs.abort_report }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+
+          p = sys.argv[1] if len(sys.argv) > 1 else 'native/src/pc/runtime/pc_crash.cpp'
+          s = open(p, encoding='utf-8', newline='').read()
+
+          HELPER = r'''#if defined(_WIN32)
+          // abort(), a failed assertion or an uncaught C++ exception ends the process with the fast-fail code
+          // 0xC0000409, which never reaches the exception handler below, so they are reported from here.
+          static void cosReportAbort(const char* why) {
+              static std::atomic<int> sInReport{0};
+              int expected = 0;
+              if (!sInReport.compare_exchange_strong(expected, 1)) {
+                  for (;;) {
+                      Sleep(1000);
+                  }
+              }
+              writef(STDERR_FILENO, "[cos] CRASH: %s\n", why);
+              writef(STDERR_FILENO, "[cos] state: ");
+              writeState(STDERR_FILENO);
+              void* frames[48];
+              const USHORT count = CaptureStackBackTrace(0, 48, frames, nullptr);
+              HANDLE proc = GetCurrentProcess();
+              char buffer[sizeof(SYMBOL_INFO) + 256] = {};
+              PSYMBOL_INFO sym = (PSYMBOL_INFO)buffer;
+              sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+              sym->MaxNameLen = 255;
+              writef(STDERR_FILENO, "Stack trace:\n");
+              for (USHORT i = 0; i < count; i++) {
+                  const DWORD64 addr = (DWORD64)frames[i];
+                  DWORD64 displacement = 0;
+                  const char* name = "??";
+                  if (SymFromAddr(proc, addr, &displacement, sym)) {
+                      name = sym->Name;
+                  }
+                  DWORD lineDisplacement = 0;
+                  IMAGEHLP_LINE64 line = {};
+                  line.SizeOfStruct = sizeof(IMAGEHLP_LINE64);
+                  if (SymGetLineFromAddr64(proc, addr, &lineDisplacement, &line)) {
+                      writef(STDERR_FILENO, "  [%u] %p %s at %s:%d\n", (unsigned)i, frames[i], name, line.FileName,
+                             (int)line.LineNumber);
+                  } else {
+                      writef(STDERR_FILENO, "  [%u] %p %s\n", (unsigned)i, frames[i], name);
+                  }
+              }
+              pc_exit(PC_EXIT_SIGNAL);
+          }
+          #endif
+
+          void installCrashHandler() {'''
+
+          edits = [
+              ('#include <cstdarg>\n#include <cstdio>\n',
+               '#include <csignal>\n#include <cstdarg>\n#include <cstdio>\n#include <exception>\n'),
+              ('void installCrashHandler() {', HELPER),
+              ('    SymInitialize(GetCurrentProcess(), NULL, TRUE);\n',
+               '    SymInitialize(GetCurrentProcess(), NULL, TRUE);\n'
+               '    signal(SIGABRT, [](int) { cosReportAbort("abort() or a failed assertion (SIGABRT)"); });\n'
+               '    std::set_terminate([]() { cosReportAbort("std::terminate: an uncaught C++ exception"); });\n'),
+          ]
+
+          missing = [a for a, b in edits if s.count(a) != 1]
+          if missing:
+              print('[abort-report] SKIPPED: %d anchor(s) not found exactly once in %s; the build goes on without it:' % (len(missing), p))
+              for a in missing:
+                  print('   - ' + a.splitlines()[0])
+              sys.exit(0)
+
+          for a, b in edits:
+              s = s.replace(a, b)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('[abort-report] abort and terminate now print a backtrace in ' + p)
           PY
 
       - name: Add scene-change watcher and drop the heap report on menu open
