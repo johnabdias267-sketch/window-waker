@@ -1,6 +1,7 @@
 # Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
 # the program reads everything from your own ISO when you play.
 #
+# Build 12 = build 11 + the font step finds its place in the code (it was skipped before) and also looks next to the exe.
 # Build 11 = build 10 + the file-select crash fix (the Windows time zone lookup threw; now uses localtime_s).
 # Build 10 = build 9 + an optional "Print a backtrace" box (off by default): an abort, exit code 0xC0000409,
 #   then prints the function names, instead of nothing.
@@ -814,8 +815,9 @@ jobs:
               }
               dir.resize(at);
               const char* names[] = {"menu_font.ttf", "Sherwood.ttf", "sherwood.ttf", "SHERWOOD.TTF"};
-              for (const char* name : names) {
-                  const std::string path = dir + name;
+              const std::string dirs[] = {dir, dir + "../"};
+              for (const std::string& d : dirs) for (const char* name : names) {
+                  const std::string path = d + name;
                   FILE* f = fopen(path.c_str(), "rb");
                   if (f == nullptr) {
                       continue;
@@ -833,7 +835,7 @@ jobs:
                          path.c_str());
                   return;
               }
-              writef(STDERR_FILENO, "[cos] menu font: none (put Sherwood.ttf in %s to use it)\n", dir.c_str());
+              writef(STDERR_FILENO, "[cos] menu font: none (put Sherwood.ttf in %s or its parent folder to use it)\n", dir.c_str());
           }
 
           """
@@ -847,8 +849,8 @@ jobs:
               ('                                   "A/Enter: change   B/Esc: close (auto-saved)   L/R, Q/E: tab   F1: close"));\n    ImGui::End();\n}',
                '                                   "A/Enter: change   B/Esc: close (auto-saved)   L/R, Q/E: tab   F1: close"));\n'
                '    if (sMenuFont != nullptr) {\n        ImGui::PopFont();\n    }\n    ImGui::End();\n}'),
-              ('    if (!m.initialized || ImGui::GetCurrentContext() == nullptr) {\n        return;\n    }\n    {\n        // 60 fps step E',
-               '    if (!m.initialized || ImGui::GetCurrentContext() == nullptr) {\n        return;\n    }\n    loadMenuFont();\n    {\n        // 60 fps step E'),
+              ('    pc_settings_poll_mode();\n    // The COS_INPUT script drives the menu only in its own smoke test',
+               '    loadMenuFont();\n    pc_settings_poll_mode();\n    // The COS_INPUT script drives the menu only in its own smoke test'),
           ]
           missing = [a for a, b in edits if s.count(a) != 1]
           if missing:
