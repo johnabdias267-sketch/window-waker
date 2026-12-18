@@ -1,6 +1,7 @@
 # Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
 # the program reads everything from your own ISO when you play.
 #
+# Build 11 = build 10 + the file-select crash fix (the Windows time zone lookup threw; now uses localtime_s).
 # Build 10 = build 9 + an optional "Print a backtrace" box (off by default): an abort, exit code 0xC0000409,
 #   then prints the function names, instead of nothing.
 # Build 9 = build 8 + the options menu uses user/menu_font.ttf (Sherwood) when it is there.
@@ -859,6 +860,21 @@ jobs:
               s = s.replace(a, b)
           open(p, 'w', encoding='utf-8', newline='').write(s)
           print('[menu-font] added')
+          PY
+
+      - name: Fix the file-select crash (Windows time zone lookup throws)
+        shell: bash
+        run: |
+          python - <<'PY'
+          p = 'native/patches/aurora/0013-linux-local-time-without-tzdb.patch'
+          s = open(p, encoding='utf-8', newline='').read()
+          old = '+#if defined(__linux__)\n'
+          new = '+#if defined(__linux__) || defined(_WIN32)\n'
+          if s.count(old) != 1:
+              print('[local-time] SKIPPED: line not found exactly once in ' + p)
+          else:
+              open(p, 'w', encoding='utf-8', newline='').write(s.replace(old, new))
+              print('[local-time] fixed')
           PY
 
       - name: Configure
