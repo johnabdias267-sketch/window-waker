@@ -1,6 +1,7 @@
 # Builds WindowWaker for Windows on GitHub's computers. No game disc or game data is used:
 # the program reads everything from your own ISO when you play.
 #
+# Build 13 = quality preset row (Low / Balanced / High) + green/gold menu theme.
 # Build 12 = build 11 + the font step finds its place in the code (it was skipped before) and also looks next to the exe.
 # Build 11 = build 10 + the file-select crash fix (the Windows time zone lookup threw; now uses localtime_s).
 # Build 10 = build 9 + an optional "Print a backtrace" box (off by default): an abort, exit code 0xC0000409,
@@ -877,6 +878,120 @@ jobs:
           else:
               open(p, 'w', encoding='utf-8', newline='').write(s.replace(old, new))
               print('[local-time] fixed')
+          PY
+
+      - name: Quality preset row and green/gold menu theme
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+
+          p = 'native/src/pc/features/pc_menu.cpp'
+          s = open(p, encoding='utf-8').read()
+
+          PRESET = r'''struct QPreset { const char* name; const char* fps; const char* scale; const char* dyn; const char* mist; const char* sky; const char* dof; const char* aniso; const char* shadow; };
+          const QPreset kQPresets[] = {
+              {"Low (weak PC)",   "30", "1.0", "1", "4", "2", "0", "0", "gc"},
+              {"Balanced",        "30", "1.5", "1", "4", "2", "1", "1", "gc"},
+              {"High (strong PC)", "60", "2.0", "0", "2", "0", "1", "1", "1"},
+          };
+          const int kQPresetCount = (int)(sizeof(kQPresets) / sizeof(kQPresets[0]));
+
+          int currentQPreset() {
+              for (int i = 0; i < kQPresetCount; i++) {
+                  const QPreset& q = kQPresets[i];
+                  if (strcmp(pc_settings_get_mode("COS_FB_SCALE", m.editMode), q.scale) == 0 &&
+                      strcmp(pc_settings_get("COS_TARGET_FPS"), q.fps) == 0 &&
+                      strcmp(pc_settings_get("COS_DOF"), q.dof) == 0 &&
+                      strcmp(pc_settings_get("COS_ANISO"), q.aniso) == 0 &&
+                      strcmp(pc_settings_get_mode("COS_SKY_LOWRES", m.editMode), q.sky) == 0) {
+                      return i;
+                  }
+              }
+              return -1;
+          }
+
+          void applyQPreset(int dir) {
+              const int cur = currentQPreset();
+              int next = cur < 0 ? (dir < 0 ? kQPresetCount - 1 : 0) : (cur + dir + kQPresetCount) % kQPresetCount;
+              const QPreset& q = kQPresets[next];
+              const char* keys[] = {"COS_TARGET_FPS", "COS_FB_SCALE", "COS_DYNRES", "COS_MIST_LOWRES", "COS_SKY_LOWRES",
+                                    "COS_DOF", "COS_ANISO", "COS_SHADOW_OFFSCREEN"};
+              const char* vals[] = {q.fps, q.scale, q.dyn, q.mist, q.sky, q.dof, q.aniso, q.shadow};
+              int skipped = 0;
+              for (int i = 0; i < 8; i++) {
+                  if (pc_settings_locked(keys[i])) {
+                      skipped++;
+                      continue;
+                  }
+                  pc_settings_set_mode(keys[i], m.editMode, vals[i]);
+              }
+              toast(std::string("Quality: ") + q.name + (skipped ? " (some options are fixed by the launcher .bat)" : ""));
+          }
+
+          '''
+
+          edits = [
+              ('Screenshot, Reload', 'Screenshot, Reload, Preset'),
+              ('        rows.push_back({RowKind::EditMode});\n',
+               '        rows.push_back({RowKind::EditMode});\n        rows.push_back({RowKind::Preset});\n'),
+              ('void activate(const Row& r, int dir) {\n    switch (r.kind) {\n',
+               PRESET + 'void activate(const Row& r, int dir) {\n    switch (r.kind) {\n    case RowKind::Preset:\n        applyQPreset(dir == 0 ? 1 : dir);\n        break;\n'),
+              ('rows[row].kind == RowKind::Setting || rows[row].kind == RowKind::EditMode ? 1 : 0',
+               'rows[row].kind == RowKind::Setting || rows[row].kind == RowKind::EditMode || rows[row].kind == RowKind::Preset ? 1 : 0'),
+              ('        if (r.kind == RowKind::Setting || r.kind == RowKind::EditMode) {',
+               '        if (r.kind == RowKind::Setting || r.kind == RowKind::EditMode || r.kind == RowKind::Preset) {'),
+              ('activate(r, r.kind == RowKind::Setting || r.kind == RowKind::EditMode ? 1 : 0)',
+               'activate(r, r.kind == RowKind::Setting || r.kind == RowKind::EditMode || r.kind == RowKind::Preset ? 1 : 0)'),
+              ('    case RowKind::EditMode: return T("Perfil a editar", "Profile to edit");',
+               '    case RowKind::EditMode: return T("Perfil a editar", "Profile to edit");\n    case RowKind::Preset: return "Quality preset";'),
+              ('    case RowKind::Reload: return T("A: recargar", "A: reload");',
+               '    case RowKind::Reload: return T("A: recargar", "A: reload");\n    case RowKind::Preset: return currentQPreset() < 0 ? "Custom" : kQPresets[currentQPreset()].name;'),
+              ('    case RowKind::Reload:\n        return std::string(T("Vuelve a leer ',
+               '    case RowKind::Preset:\n        return "Sets resolution, FPS, depth of field, filtering, sky, mist and shadows in one go. Low is for weak PCs (480p, 30 FPS). You can still fine-tune each option below.";\n    case RowKind::Reload:\n        return std::string(T("Vuelve a leer '),
+              # ---- theme: Quest-Status-like leafy green / gold / cream ----
+              ('const ImVec4 kAccent(1.00f, 0.80f, 0.30f, 1.0f);', 'const ImVec4 kAccent(1.00f, 0.74f, 0.22f, 1.0f);'),
+              ('const ImVec4 kDim(0.62f, 0.66f, 0.72f, 1.0f);', 'const ImVec4 kDim(0.66f, 0.74f, 0.56f, 1.0f);'),
+              ('    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |\n'
+               '                                        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;\n'
+               '    if (!ImGui::Begin("##cos_options_menu", nullptr, kFlags)) {\n        ImGui::End();\n        return;\n    }',
+               '    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |\n'
+               '                                        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;\n'
+               '    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.13f, 0.07f, 0.96f));\n'
+               '    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.86f, 0.66f, 0.24f, 1.0f));\n'
+               '    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.97f, 0.93f, 0.80f, 1.0f));\n'
+               '    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.72f, 0.48f, 0.12f, 0.80f));\n'
+               '    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.80f, 0.56f, 0.16f, 0.80f));\n'
+               '    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.86f, 0.62f, 0.20f, 0.90f));\n'
+               '    ImGui::PushStyleColor(ImGuiCol_Separator, ImVec4(0.60f, 0.48f, 0.20f, 0.70f));\n'
+               '    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0.04f, 0.09f, 0.05f, 0.80f));\n'
+               '    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(0.60f, 0.46f, 0.18f, 1.0f));\n'
+               '    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 22.0f);\n'
+               '    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);\n'
+               '    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f);\n'
+               '    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 3.0f);\n'
+               '    const bool menuOpened = ImGui::Begin("##cos_options_menu", nullptr, kFlags);\n'
+               '    if (!menuOpened) {\n        ImGui::End();\n        ImGui::PopStyleVar(4);\n        ImGui::PopStyleColor(9);\n        return;\n    }'),
+              ('sel ? ImVec4(0.20f, 0.42f, 0.70f, 1.0f) : ImVec4(0.16f, 0.18f, 0.22f, 1.0f)',
+               'sel ? ImVec4(0.78f, 0.52f, 0.14f, 1.0f) : ImVec4(0.14f, 0.27f, 0.14f, 1.0f)'),
+          ]
+
+          # the end of drawMenu: the font step (if it ran) put a PopFont block before End()
+          tail_a = 'L/R, Q/E: tab   F1: close"));\n    ImGui::End();'
+          tail_b = 'L/R, Q/E: tab   F1: close"));\n    if (sMenuFont != nullptr) {\n        ImGui::PopFont();\n    }\n    ImGui::End();'
+          tail = tail_b if s.count(tail_b) == 1 else tail_a
+          edits.append((tail, tail + '\n    ImGui::PopStyleVar(4);\n    ImGui::PopStyleColor(9);'))
+
+          missing = [a for a, b in edits if s.count(a) != 1]
+          if missing:
+              print('[quality-menu] SKIPPED: %d anchor(s) not found exactly once in %s; the build goes on without it:' % (len(missing), p))
+              for a in missing:
+                  print('   ' + repr(a[:90]))
+              sys.exit(0)
+          for a, b in edits:
+              s = s.replace(a, b)
+          open(p, 'w', encoding='utf-8').write(s)
+          print('[quality-menu] quality preset row + green/gold theme added to ' + p)
           PY
 
       - name: Configure
